@@ -171,6 +171,17 @@ function webNetworkPath(url: string): string | undefined {
 }
 
 /**
+ * What stands before a reference's first colon when that colon comes before any `/`, `?` or `#`: its
+ * scheme, or else a first path segment holding a colon, which RFC 3986 (section 4.2) gives no relative
+ * reference. A reader takes either for a scheme (LibreOffice dispatches `.uno:Quit` as a command), so a
+ * URL sanitizer allows the value only when this is on its allowlist. Undefined when there is none: a
+ * relative reference, or a fragment or query.
+ */
+function schemeOf(reference: string): string | undefined {
+    return /^([^/?#:]*):/.exec(reference)?.[1];
+}
+
+/**
  * Escapes a document-supplied URL for use in an href/src attribute. Beyond the
  * usual attribute escaping, this rejects script-executing schemes (javascript:,
  * vbscript:, data:, etc.) so a hyperlink extracted from an untrusted document
@@ -184,8 +195,8 @@ export function sanitizeUrl(url: string): string {
     // first to catch obfuscated payloads like "java\tscript:alert(1)".
     const stripped = webNetworkPath(trimmed.replace(/[\x00-\x1F\x7F]+/g, ''));
     if (stripped === undefined) return '';
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch && !/^(https?|mailto|tel)$/i.test(schemeMatch[1])) {
+    const scheme = schemeOf(stripped);
+    if (scheme !== undefined && !/^(https?|mailto|tel)$/i.test(scheme)) {
         return '';
     }
     // Emit the same normalized string that was validated.
@@ -225,9 +236,9 @@ export function sanitizeImageUrl(url: string): string {
     const trimmed = url.trim();
     const stripped = webNetworkPath(trimmed.replace(/[\x00-\x1F\x7F]+/g, ''));
     if (stripped === undefined) return '';
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch) {
-        const scheme = schemeMatch[1].toLowerCase();
+    const found = schemeOf(stripped);
+    if (found !== undefined) {
+        const scheme = found.toLowerCase();
         if (scheme === 'data') {
             if (!/^data:image\//i.test(stripped)) return '';
         } else if (scheme !== 'http' && scheme !== 'https') {
@@ -312,8 +323,8 @@ export function sanitizeRtfUrl(url: string): string {
     // they are ignored when the target application parses the scheme.
     const stripped = trimmed.replace(/[\x00-\x1F\x7F]+/g, '');
     if (/^[\\/]{2}[^\\/]/.test(stripped)) return '';   // UNC (\\host\share, //host\share)
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch && !/^(https?|mailto|tel)$/i.test(schemeMatch[1])) {
+    const scheme = schemeOf(stripped);
+    if (scheme !== undefined && !/^(https?|mailto|tel)$/i.test(scheme)) {
         return '';
     }
     // A quote is percent-encoded, not RTF-escaped: a reader decodes `\'22` back to `"` before it reads
@@ -336,8 +347,8 @@ export function sanitizeOfficePackageUrl(url: string): string {
     if (typeof url !== 'string') return '';
     const stripped = url.trim().replace(/[\x00-\x1F\x7F]+/g, '');
     if (/^[\\/]{2}[^\\/]/.test(stripped)) return '';   // UNC
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch && !/^(https?|mailto|tel)$/i.test(schemeMatch[1])) return '';
+    const scheme = schemeOf(stripped);
+    if (scheme !== undefined && !/^(https?|mailto|tel)$/i.test(scheme)) return '';
     return stripped;
 }
 
@@ -386,7 +397,10 @@ export function escapeRtf(text: string): string {
  * immediately followed by a letter, `/`, `!` or `?`, matching how browsers detect tags), so
  * document content can't inject `<script>`/`<img onerror>` when the Markdown is rendered to
  * HTML. Nothing else changes: this is the escaping for a position where nothing decodes
- * entities (math), where encoding more would change the content.
+ * entities (math), where encoding more would change the content. It looks at the character after
+ * each `<`, so it is given the text as it will stand: a character taken out afterwards (a `$`, a
+ * line end) brought a `<` and a letter together. (A `<` ending a run of text, which another
+ * writer's text may follow, is markdownEscapeInline's.)
  */
 export function markdownEscapeTags(text: string): string {
     if (typeof text !== 'string') return '';
@@ -522,8 +536,9 @@ export function markdownEscapeInline(text: string, atLineStart = false): string 
                 if (reference.test(text)) replace(i, i + 1, '&amp;');
                 break;
             case '<':
-                // As markdownEscapeTags: only a `<` that would open a tag, comment or instruction.
-                if (/[a-zA-Z/!?]/.test(text[i + 1] ?? '')) replace(i, i + 1, '&lt;');
+                // As markdownEscapeTags: only a `<` that would open a tag, comment or instruction, or
+                // that ends the text (the next run's first character follows it).
+                if (i + 1 === text.length || /[a-zA-Z/!?]/.test(text[i + 1])) replace(i, i + 1, '&lt;');
                 break;
         }
         i++;
@@ -548,9 +563,9 @@ export function sanitizeMarkdownUrl(url: string, opts?: { allowDataImage?: boole
     // (A network path as for a web page: see webNetworkPath.)
     const stripped = webNetworkPath(url.trim().replace(/[\x00-\x1F\x7F]+/g, ''));
     if (stripped === undefined) return '';
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(stripped);
-    if (schemeMatch) {
-        const scheme = schemeMatch[1].toLowerCase();
+    const found = schemeOf(stripped);
+    if (found !== undefined) {
+        const scheme = found.toLowerCase();
         const ok = /^(?:https?|mailto|tel)$/.test(scheme)
             || (opts?.allowDataImage === true && /^data:image\//i.test(stripped));
         if (!ok) return '';
@@ -838,6 +853,54 @@ function isBlockedLatexMathCommand(name: string): boolean {
 }
 
 /**
+ * Commands whose argument is a label's name, which LaTeX writes to the `.aux` (`\label`) or looks up by
+ * name (`\ref`, `\eqref`, `\pageref`): see isLatexLabelArgument.
+ */
+const LATEX_LABEL_COMMANDS: ReadonlySet<string> = new Set(['label', 'ref', 'eqref', 'pageref']);
+
+/**
+ * Whether the text after a label command (from `at`, past spaces) is one braced name of letters, marks and
+ * digits of any script, spaces and `:._-+/*!?,;'()[]=|@`: no backslash, caret, brace or other character TeX
+ * expands or reads as notation, so the name LaTeX writes to the `.aux` and reads back is the name as typed.
+ * Stops at the first character outside the set: linear in the name.
+ */
+function isLatexLabelArgument(text: string, at: number): boolean {
+    let i = at;
+    while (text[i] === ' ' || text[i] === '\t' || text[i] === '\n') i++;
+    if (text[i] !== '{') return false;
+    for (i++; i < text.length; i++) {
+        if (text[i] === '}') return true;
+        if (!LATEX_LABEL_CHARACTER.test(text[i])) return false;
+    }
+    return false;
+}
+
+/**
+ * Where the argument of a `\tag` or `\tag*` whose name ends at `at` ends (after its closing brace), when it is one
+ * braced group holding no `@` and no `^` at any depth; else -1. With no `@` the text is tokenized the same in the
+ * document and in the `.aux`, which LaTeX reads with `@` as a letter (`\@` cannot be written, so nothing joins the
+ * letters after it into one name); with no `^` no caret pair can form there, whatever expands to nothing. A
+ * backslash takes the character after it (`\{` is no brace). Linear in the argument.
+ */
+function plainTagArgumentEnd(text: string, at: number): number {
+    let i = at;
+    if (text[i] === '*') i++;
+    while (text[i] === ' ' || text[i] === '\t' || text[i] === '\n') i++;
+    if (text[i] !== '{') return -1;
+    let depth = 0;
+    for (; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '@' || ch === '^') return -1;
+        if (ch === '\\') { i++; if (text[i] === '@' || text[i] === '^') return -1; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}' && --depth === 0) return i + 1;
+    }
+    return -1;
+}
+
+const LATEX_LABEL_CHARACTER = /^[\p{L}\p{M}\p{N} :._\-+/*!?,;'()[\]=|@]$/u;
+
+/**
  * The outcome of {@link sanitizeLatexMath}. On success `latex` is ready to place between the math
  * delimiters (or, when `displayEnvironment` is set, to write bare as a display environment). On
  * failure `commands` names the refused commands; it is empty when the problem is structural.
@@ -856,6 +919,10 @@ export type LatexMathResult =
  * - no refused command ({@link LATEX_MATH_BLOCKED_COMMANDS}, {@link LATEX_MATH_BLOCKED_PREFIXES}),
  *   and no `^^` notation, which spells any character (including `\`) by its hex code and so would
  *   let a command past a textual scan;
+ * - a label's name (`\label`, `\ref`, `\eqref`, `\pageref`) is one braced group of letters, digits
+ *   and plain punctuation (see isLatexLabelArgument);
+ * - a tag's text (`\tag`, `\tag*`), which LaTeX writes to the `.aux` unexpanded and reads back, is one braced
+ *   group holding no `@` and no `^` at any depth (see plainTagArgumentEnd);
  * - braces balance, and every `\begin{env}` closes with a matching `\end{env}` at the same brace
  *   depth, using only math environments, so the formula cannot close a group or environment it
  *   did not open;
@@ -873,7 +940,14 @@ export type LatexMathResult =
 export function sanitizeLatexMath(source: string, mode: 'inline' | 'block'): LatexMathResult {
     const text = normalizeLatexInput(typeof source === 'string' ? source : '');
     const blocked = new Set<string>();
+    // TeX's `^^` notation gives any character by its code (`^^5c` a backslash, `^^7b` a brace; `^^^^` and
+    // `^^^^^^` in XeTeX and LuaTeX), and the `.tex` file is read with it.
     if (text.includes('^^')) blocked.add('^^');
+    // A tag's text is the one part of a formula LaTeX writes to a file as it stands and reads back: `\tag{X}` puts
+    // X into `\@currentlabel` unexpanded, a `\label` in the same display writes it to the `.aux`, and `\ref` typesets
+    // it from there, where `@` is a letter (`\@` and the letters after it are one name) and carets read as notation.
+    // Where its tag is used ends tagEnd: a tag inside one already read (`\tag{\tag{x}}`) is not read again.
+    let tagEnd = -1;
     let structural = false;
     let out = '';
     let braceDepth = 0;
@@ -898,6 +972,12 @@ export function sanitizeLatexMath(source: string, mode: 'inline' | 'block'): Lat
                 while (j < text.length && /[A-Za-z]/.test(text[j])) j++;
                 const name = text.slice(i + 1, j);
                 if (isBlockedLatexMathCommand(name)) blocked.add('\\' + name);
+                if (LATEX_LABEL_COMMANDS.has(name) && !isLatexLabelArgument(text, j)) blocked.add('\\' + name);
+                if (name === 'tag') {
+                    const end = j >= tagEnd ? plainTagArgumentEnd(text, j) : (/^\*?[ \t\n]*\{/.test(text.slice(j, j + 64)) ? tagEnd : -1);
+                    if (end < 0) blocked.add('\\tag');
+                    else tagEnd = Math.max(tagEnd, end);
+                }
                 if (name === 'begin' || name === 'end') {
                     let k = j;
                     while (k < text.length && /[ \t\n]/.test(text[k])) k++;
@@ -976,4 +1056,73 @@ export function sanitizeLatexMath(source: string, mode: 'inline' | 'block'): Lat
         latex = `\\begin{${env}}\n${latex}\n\\end{${env}}`;
     }
     return { ok: true, latex, displayEnvironment };
+}
+
+/**
+ * Whether a link reference definition's destination, as written, would take a reader somewhere other
+ * than a web or mail address or a page of the same site: one holding `&` (a character reference can spell
+ * any character, and a reader decodes it in a destination), or one that, with its backslash escapes
+ * decoded as a reader decodes them, has a scheme other than `http`, `https`, `mailto` or `tel`, or starts
+ * a path to another host (`//host`, `\\host`, as a browser reads a backslash).
+ */
+function linkDefinitionIsUnsafe(destination: string): boolean {
+    if (destination.includes('&')) return true;
+    let target = destination.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+    if (target.startsWith('<') && target.endsWith('>')) target = target.slice(1, -1);
+    target = target.replace(/[\t\n\r]/g, '').replace(/^[\x00-\x20]+/, '');
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(target)?.[1];
+    return (scheme !== undefined && !/^(?:https?|mailto|tel)$/i.test(scheme)) || /^[\\/]{2}/.test(target);
+}
+
+/**
+ * What the Markdown generator writes first in a note (after `[^key]: `) that a renderer without footnotes would
+ * read as a link reference definition to an address off the allowlist: the note's link then goes there. To such a
+ * renderer this guard is the definition's destination itself, a space (a harmless link) when a title follows it,
+ * and no definition at all when anything else does; no title form, line end or continuation can make the note's
+ * own text the destination. A browser does not show the space starting the note.
+ */
+export const NOTE_LINK_GUARD = '&#32; ';
+
+/**
+ * Whether a note's text, as written after `[^key]: ` (its later lines not yet indented), takes the guard (see
+ * NOTE_LINK_GUARD): its first token could be a link reference definition's destination off the allowlist (see
+ * linkDefinitionIsUnsafe). The token is a `<...>` destination, or the run of characters other than an ASCII
+ * space or control, as CommonMark ends one; it stands at the start of the first line, or of the second where the
+ * first is empty (a destination may stand on the next line). It could be a destination when nothing but ASCII
+ * spaces and controls follows it on its line, or those and a title's opening `"`, `'` or `(`. Errs towards the
+ * guard. The generator and the reader (which drops the guard where this holds of the rest) share it. Lines end at
+ * `\r` or `\n`; linear in the two lines.
+ */
+export function noteNeedsLinkGuard(body: string): boolean {
+    const lineEndFrom = (from: number): number => {
+        let i = from;
+        while (i < body.length && body[i] !== '\n' && body[i] !== '\r') i++;
+        return i;
+    };
+    let start = 0;
+    while (start < body.length && (body[start] === ' ' || body[start] === '\t')) start++;
+    let lineEnd = lineEndFrom(start);
+    if (start === lineEnd) {
+        // An empty first line: the destination may be the next line's first token.
+        if (lineEnd >= body.length) return false;
+        start = body[lineEnd] === '\r' && body[lineEnd + 1] === '\n' ? lineEnd + 2 : lineEnd + 1;
+        while (start < body.length && (body[start] === ' ' || body[start] === '\t')) start++;
+        lineEnd = lineEndFrom(start);
+    }
+    let tokenEnd = start;
+    if (body[start] === '<') {
+        tokenEnd++;
+        while (tokenEnd < lineEnd && body[tokenEnd] !== '>' && body[tokenEnd] !== '<') tokenEnd++;
+        if (body[tokenEnd] !== '>') return false;
+        tokenEnd++;
+    } else {
+        while (tokenEnd < lineEnd && body.charCodeAt(tokenEnd) > 0x20 && body.charCodeAt(tokenEnd) !== 0x7f) tokenEnd++;
+    }
+    if (tokenEnd === start) return false;
+    // (After it, any ASCII space or control, as a reader that ends the token at `\s` takes them.)
+    let after = tokenEnd;
+    while (after < lineEnd && (body.charCodeAt(after) <= 0x20 || body.charCodeAt(after) === 0x7f)) after++;
+    const titled = after > tokenEnd && after < lineEnd && (body[after] === '"' || body[after] === '\'' || body[after] === '(');
+    if (after < lineEnd && !titled) return false;
+    return linkDefinitionIsUnsafe(body.slice(start, tokenEnd));
 }

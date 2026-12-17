@@ -3485,15 +3485,16 @@ async function testLatexParsing(): Promise<void> {
     assert.strictEqual(pAst.type, 'tex', 'TEX project: a zip with a LaTeX main file is detected as tex');
     assert.ok(collectAllNodes(pAst).some(n => n.type === 'heading' && n.text === 'Intro'), 'TEX project: \\input resolved relative to the main file');
     const pImg = collectAllNodes(pAst).find(n => n.type === 'image')!;
-    assert.strictEqual((pImg.metadata as any).attachmentName, 'paper/img/logo.png', 'TEX project: image found through \\graphicspath');
-    assert.deepStrictEqual(pAst.attachments.map(a => [a.name, a.mimeType]), [['paper/img/logo.png', 'image/png']], 'TEX project: image extracted as an attachment');
+    // (An attachment's name is the file's own name, safe to use as one: its folder in the project is not part of it.)
+    assert.strictEqual((pImg.metadata as any).attachmentName, 'logo.png', 'TEX project: image found through \\graphicspath');
+    assert.deepStrictEqual(pAst.attachments.map(a => [a.name, a.mimeType]), [['logo.png', 'image/png']], 'TEX project: image extracted as an attachment');
     // The shipped samples: test.tex (the visualizer's LaTeX sample) carries the image it shows, and
     // latex-project.zip holds the same document with the image as a file.
     const sample = await OfficeParser.parseOffice(path.join(__dirname, 'files/latex-project.zip'), { extractAttachments: true } as any);
     const loneWarnings: any[] = [];
     const lone = await OfficeParser.parseOffice(path.join(__dirname, 'files/test.tex'), { extractAttachments: true, onWarning: (w: any) => loneWarnings.push(w) } as any);
     assert.strictEqual(sample.type, 'tex', 'TEX project: latex-project.zip is LaTeX');
-    assert.deepStrictEqual(sample.attachments.map(a => [a.name, a.mimeType]), [['images/image.jpg', 'image/jpeg']], 'TEX project: the sample image is attached');
+    assert.deepStrictEqual(sample.attachments.map(a => [a.name, a.mimeType]), [['image.jpg', 'image/jpeg']], 'TEX project: the sample image is attached');
     assert.deepStrictEqual(lone.attachments.map(a => [a.mimeType, a.data === sample.attachments[0].data]), [['image/jpeg', true]], 'TEX sample: test.tex carries the very image the project zip holds as a file');
     assert.ok(!loneWarnings.some(w => ['LATEX_FILE_NOT_FOUND', 'LATEX_CONSTRUCT_NOT_INTERPRETED'].includes(w.code)), `TEX sample: test.tex reads with no missing file or uninterpreted construct (${loneWarnings.map(w => w.code).join(', ')})`);
     // Identical but for the image's name.
@@ -3821,11 +3822,12 @@ c &= d
     const dialectWarnings: any[] = [];
     const dialect = await OfficeParser.parseOffice(Buffer.from('Reals $x \\in \\R^n$, $\\lang a, b \\rang$, $\\Rightarrow \\Reals$ and $\\zork{x}$.'), { fileType: 'md' } as any);
     const dialectTex = (await dialect.to('tex', { onWarning: (w: any) => dialectWarnings.push(w) } as any)).value as string;
-    assert.ok(dialectTex.includes('$x \\in \\mathbb{R}^n$, $\\langle a, b \\rangle$, $\\Rightarrow \\mathbb{R}$ and $\\zork{x}$')
-        && dialectTex.includes('\\AtBeginDocument{%\n  \\providecommand{\\zork}{\\texttt{\\textbackslash zork}}%\n}'), 'TEX: KaTeX macros written as LaTeX; an unknown command prints its name');
+    // (The unknown command is written as its name in the formula, whatever the compile defines under it: no definition in the preamble.)
+    assert.ok(dialectTex.includes('$x \\in \\mathbb{R}^n$, $\\langle a, b \\rangle$, $\\Rightarrow \\mathbb{R}$ and ${\\texttt{\\textbackslash zork}}{x}$')
+        && !dialectTex.includes('\\AtBeginDocument') && !dialectTex.includes('\\providecommand{\\zork}'), 'TEX: KaTeX macros written as LaTeX; an unknown command prints its name');
     assert.deepStrictEqual(dialectWarnings.map(w => [w.code, w.details?.feature]), [['CONTENT_NOT_REPRESENTABLE', 'math commands no package the output loads defines (\\zork), each printed as its name']], 'TEX: the unknown math command is reported');
     const dialectAgain = (await (await OfficeParser.parseOffice(Buffer.from(dialectTex), { fileType: 'tex' } as any)).to('tex', { onWarning: () => {} } as any)).value as string;
-    assert.strictEqual(dialectAgain, dialectTex, 'TEX round trip: the math definitions and rewritten macros are a fixed point');
+    assert.strictEqual(dialectAgain, dialectTex, 'TEX round trip: the unknown command written as its name and the rewritten macros are a fixed point');
 
     // \bibliography and \printbibliography print the cited entries of the .bib database (the project's
     // .bbl when it ships one, as compiling reads it); a key with no entry, or a database the parser

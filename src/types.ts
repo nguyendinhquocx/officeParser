@@ -1626,7 +1626,8 @@ export interface HtmlGeneratorConfig {
     standalone?: boolean | StandaloneConfig;
     /**
      * URL for the Chart.js library to use when 'includeCharts' is true.
-     * Defaults to 'https://cdn.jsdelivr.net/npm/chart.js'.
+     * Defaults to 'https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js', written with its
+     * `integrity` value and `crossorigin="anonymous"`; an address you set is written alone.
      */
     chartJsSrc?: string;
     /**
@@ -4561,8 +4562,10 @@ export interface OfficeAuxiliaryContent {
  */
 export interface OfficeParserAST {
     /**
-     * The original configuration used to parse this document.
-     * This includes options like OCR settings, delimiter choices, and filtering flags.
+     * The configuration used to parse this document.
+     * This includes options like OCR settings, delimiter choices, and filtering flags. It holds no
+     * `password` and no `onPassword`, so an AST that is returned, logged or printed does not carry the
+     * document's password.
      */
     config: OfficeParserConfig;
 

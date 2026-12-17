@@ -5,8 +5,1014 @@
     <link>https://officeparser.harshankur.com/blog/</link>
     <description>How document formats work inside, how officeParser reads and writes them, where it falls short, and how to chunk documents for retrieval. Written by Harsh Ankur, author of officeParser.</description>
     <language>en</language>
-    <lastBuildDate>Sat, 14 Nov 2026 00:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Thu, 17 Dec 2026 00:00:00 GMT</lastBuildDate>
     <atom:link href="https://officeparser.harshankur.com/blog/feed.xml" rel="self" type="application/rss+xml"/>
+    <item>
+      <title>When a Code Span Is Not Code: Markdown&#39;s HTML Blocks</title>
+      <link>https://officeparser.harshankur.com/blog/when-a-code-span-is-not-code.html</link>
+      <guid isPermaLink="true">https://officeparser.harshankur.com/blog/when-a-code-span-is-not-code.html</guid>
+      <pubDate>Thu, 17 Dec 2026 00:00:00 GMT</pubDate>
+      <dc:creator>Harsh Ankur</dc:creator>
+      <category>Security &amp; War Stories</category>
+      <description>A line that starts with a tag opens a Markdown HTML block, where backticks are plain characters, so code officeParser 8.9.0 wrote there was raw HTML. Why tracking it through the document tree failed, and how 8.9.1 keeps a code span or fence only where it is provably code to every renderer.</description>
+      <content:encoded><![CDATA[<p>
+    An audit of 8.9.0 asked one question: can a document someone else wrote use officeParser to run script or
+    commands on someone's machine? It found no way to do that in the process that parses or converts the document.
+    It found ten ways to do it where the output is opened, and 8.9.1 closes all ten. This is the first of four posts
+    about them, and the one that took the most work: a code span in Markdown output that was not code.
+</p>
+<p>
+    Here is a centred paragraph from an HTML file, with a line of inline code in it:
+</p>
+<pre><code>&lt;p style&#61;"text-align:center"&gt;Run &lt;code&gt;&amp;<span></span>lt;img src=x onerror&#61;alert(1)&amp;<span></span>gt;&lt;/code&gt; to test.&lt;/p&gt;</code></pre>
+<p>
+    Markdown has no centring, so by default (<code>mdConfig.fallbackToHtml</code>) officeParser writes the paragraph
+    as a line of HTML. 8.9.0 wrote this:
+</p>
+<pre><code>&lt;div style&#61;"text-align: center"&gt;Run `&lt;img src=x onerror&#61;alert(1)&gt;` to test.&lt;/div&gt;</code></pre>
+<p>
+    The backticks were meant to make the tag text. They did not. marked 15 and 18, markdown-it 15 and md4c 0.5.2,
+    each keeping raw HTML (marked and md4c do by default, markdown-it with <code>html: true</code>), all passed the
+    line through unchanged, so the page held a real <code>&lt;img&gt;</code>
+    whose <code>src</code> fails to load and whose <code>onerror</code> handler then runs. 8.9.1 writes:
+</p>
+<pre><code>&lt;div style&#61;"text-align: center"&gt;Run &lt;code&gt;&amp;<span></span>lt;img src&amp;#61;x onerror&amp;#61;alert(1)&amp;<span></span>gt;&lt;/code&gt; to test.&lt;/div&gt;</code></pre>
+<p>
+    which all four render as that line again, with the code as text in a <code>&lt;code&gt;</code> element. That change
+    is one line of output. Getting there took three designs, and the one in 8.9.1 turns the question round.
+</p>
+
+<h2>A Line That Starts With a Tag</h2>
+<p>
+    CommonMark, the specification most Markdown renderers follow, lets a document hold raw HTML in two ways. Inside
+    a paragraph, a tag is read as a tag and the text around it is still Markdown. But a line that <em>starts</em> with
+    certain things opens an <strong>HTML block</strong>, and inside an HTML block nothing is Markdown at all: the
+    lines go to the page as they are written, until the block ends. A backtick there is a backtick. There are seven
+    ways to open one:
+</p>
+<table role="table">
+    <thead role="rowgroup">
+        <tr role="row"><th role="columnheader">Kind</th><th role="columnheader">The line starts with</th><th role="columnheader">The block ends</th></tr>
+    </thead>
+    <tbody role="rowgroup">
+        <tr role="row"><td role="cell">1</td><td role="cell" data-label="The line starts with"><code>&lt;pre</code>, <code>&lt;script</code>, <code>&lt;style</code> or <code>&lt;textarea</code></td><td role="cell" data-label="The block ends">At the line holding its end tag, blank lines and all</td></tr>
+        <tr role="row"><td role="cell">2</td><td role="cell" data-label="The line starts with"><code>&lt;!--</code></td><td role="cell" data-label="The block ends">At the line holding <code>--&gt;</code></td></tr>
+        <tr role="row"><td role="cell">3</td><td role="cell" data-label="The line starts with"><code>&lt;?</code></td><td role="cell" data-label="The block ends">At the line holding <code>?&gt;</code></td></tr>
+        <tr role="row"><td role="cell">4</td><td role="cell" data-label="The line starts with"><code>&lt;!</code> and a letter</td><td role="cell" data-label="The block ends">At the line holding <code>&gt;</code></td></tr>
+        <tr role="row"><td role="cell">5</td><td role="cell" data-label="The line starts with"><code>&lt;![CDATA[</code></td><td role="cell" data-label="The block ends">At the line holding <code>]]&gt;</code></td></tr>
+        <tr role="row"><td role="cell">6</td><td role="cell" data-label="The line starts with">A block-level tag, opening or closing: <code>&lt;div</code>, <code>&lt;p</code>, <code>&lt;table</code>, <code>&lt;li</code> or one of about sixty other names</td><td role="cell" data-label="The block ends">At a blank line</td></tr>
+        <tr role="row"><td role="cell">7</td><td role="cell" data-label="The line starts with">Any other complete tag, alone on its line</td><td role="cell" data-label="The block ends">At a blank line</td></tr>
+    </tbody>
+</table>
+<p>
+    Kinds 1 to 6 can start in the middle of a paragraph's lines; kind 7 cannot. A line may be indented by up to three
+    spaces, and the markers of a quote or a list item come off first, so <code>- &lt;table&gt;</code> opens one inside
+    the item. Here is what the same four renderers make of a few short texts, with
+    <code>`&lt;b&gt;bold?&lt;/b&gt;`</code> as the span (all four give the same, line ends aside; each text and its
+    HTML as a JavaScript string):
+</p>
+<pre><code>"&lt;div&gt;`&lt;b&gt;bold?&lt;/b&gt;`&lt;/div&gt;"
+  -&gt; "&lt;div&gt;`&lt;b&gt;bold?&lt;/b&gt;`&lt;/div&gt;"
+"&lt;div&gt;\n`&lt;b&gt;bold?&lt;/b&gt;`"
+  -&gt; "&lt;div&gt;\n`&lt;b&gt;bold?&lt;/b&gt;`"
+"&lt;div&gt;\n\n`&lt;b&gt;bold?&lt;/b&gt;`"
+  -&gt; "&lt;div&gt;\n\n&lt;p&gt;&lt;code&gt;&amp;<span></span>lt;b&amp;<span></span>gt;bold?&amp;<span></span>lt;/b&amp;<span></span>gt;&lt;/code&gt;&lt;/p&gt;"
+"&lt;u&gt;x&lt;/u&gt; `&lt;b&gt;bold?&lt;/b&gt;`"
+  -&gt; "&lt;p&gt;&lt;u&gt;x&lt;/u&gt; &lt;code&gt;&amp;<span></span>lt;b&amp;<span></span>gt;bold?&amp;<span></span>lt;/b&amp;<span></span>gt;&lt;/code&gt;&lt;/p&gt;"
+"Text\n&lt;div&gt;\n`&lt;b&gt;bold?&lt;/b&gt;`"
+  -&gt; "&lt;p&gt;Text&lt;/p&gt;\n&lt;div&gt;\n`&lt;b&gt;bold?&lt;/b&gt;`"</code></pre>
+<p>
+    In the first two the span goes to the page as markup, and the bold is bold. In the third it is code, because the
+    blank line ended the block. The fourth starts with an inline tag that has text after it, which opens nothing, so
+    the line is a paragraph. In the last, the <code>&lt;div&gt;</code> line interrupts a paragraph and opens a block
+    after it.
+</p>
+<p>
+    So whether a code span is code is not a property of the span. It depends on what started the line it stands on,
+    or a line above it, and on whether a blank line has come since. The aligned paragraph's wrapper is a
+    <code>&lt;div</code> at the start of a line, with the paragraph on the same line: kind 6, running to the next blank
+    line. Its text was escaped for that. Its inline code was written as a span, verbatim, which is the whole point of
+    a code span anywhere else.
+</p>
+
+<h2>Two Builds That Asked the Wrong Question</h2>
+<p>
+    8.9.1 went through two rounds of review before release, and the fix was rebuilt after each. Both earlier builds
+    are worth describing, because both looked right.
+</p>
+<p>
+    The first asked the document tree: is this code inside an aligned paragraph, in a list item or definition that
+    holds one, or in a deeper list item after such an item? If so, write it as <code>&lt;code&gt;</code>. It fixed the sample. The review found
+    siblings the tree could not see. A definition term holding an aligned paragraph is written on a line of its own, and its definitions follow with no
+    blank line:
+</p>
+<pre><code>&lt;div style&#61;"text-align: center"&gt;Term&lt;/div&gt;
+: `&lt;img src=x onerror&#61;alert(1)&gt;`</code></pre>
+<p>
+    The definition is not under the paragraph in the tree, but it is in the paragraph's HTML block on the page. So
+    is code after an HTML table that starts a list item. The block starts on a line and runs across whatever comes
+    next, whoever wrote it, and no question about nodes describes that. The truth is in the written lines.
+</p>
+<p>
+    The second build read the finished Markdown line by line, as a renderer does, found the HTML blocks, and wrote
+    any code inside one as <code>&lt;code&gt;</code>. Both samples above came out inert. The second review then found
+    code that was outside every HTML block and still not code. Here is one, with notes written inline (the
+    <code>commonmark</code> dialect, which has no footnotes): a note holding a harmless code block, and an ordinary
+    code block later in the document. 8.9.0, the first build and the second all wrote:
+</p>
+<pre><code>See the note (Note: A note.
+
+```
+harmless
+```).
+
+Later:
+
+```
+&lt;img src=x onerror&#61;alert(1)&gt;
+```</code></pre>
+<p>
+    A fence closes only at a line holding the closing run and nothing else but spaces. The <code>)</code> after it
+    means the first fence never closes, the opening run of the second fence closes it instead, and the second code
+    block's text is read as Markdown and HTML. All four renderers passed the tag through. The harmful text is in an
+    ordinary code block; the harm is in the state the broken fence left behind. 8.9.1 writes the note's block as
+    <code>&lt;code&gt;harmless&lt;/code&gt;</code>, and the later block is code again.
+</p>
+<p>
+    The others were of the same kind: a lone carriage return in a code block, a backtick in an HTML table cell
+    pairing with the next span, a list that one renderer reads differently from the rest (all below). The second
+    build kept a piece of code as backticks unless it found a reason not to. Every reason it had not thought of was a
+    way through.
+</p>
+
+<h2>Code Only Where It Is Provably Code</h2>
+<p>
+    8.9.1 turns that round: a piece of verbatim text keeps its backticks only where it is shown to be code to every
+    renderer, and is written as <code>&lt;code&gt;</code> everywhere else. It works in two steps.
+</p>
+<p>
+    <strong>Every writer of verbatim text marks what it writes.</strong> A code span, a fenced block and the fence of a
+    picture's recognized text are written as before, with two invisible markers inside the backtick runs. A marker is
+    a Unicode noncharacter, a nonce made for that one generation from <code>crypto.getRandomValues</code>, and the
+    index of an entry that keeps the raw text. Document text cannot spell a marker it does not know the nonce of, and
+    a marker that does not pair with its own entry is only removed.
+</p>
+<p>
+    <strong>One pass over the finished Markdown decides each piece.</strong> It reads the lines as a renderer does: a
+    line ends at <code>\n</code>, <code>\r\n</code> or a lone <code>\r</code>, the markers of quotes, list items, task
+    items, definitions and footnotes come off the front, and the seven start conditions are tested on what is left.
+    Where renderers differ it takes the reading that sees more blocks, never fewer. A block of kind 6 or 7 ends at an
+    empty line and nowhere else. Then:
+</p>
+<ul>
+    <li>
+        <strong>A fenced block</strong> is kept only when no HTML block is open; nothing but quote markers and at most
+        three spaces stands before its opening run (or four spaces after an empty line, a footnote's continuation);
+        every one of its lines starts with exactly that prefix; and its closing line is the prefix, the closing run and
+        spaces alone. Any other fence is written as one <code>&lt;code&gt;</code> a line, joined by
+        <code>&lt;br&gt;</code>.
+    </li>
+    <li>
+        <strong>A code span</strong> is kept only when no HTML block is open and its runs pair as written: no unpaired
+        backtick earlier in its paragraph, no backtick touching its runs, no backslash escaping its first backtick, no
+        bare web address running into it, no character in it that could close emphasis, strikethrough or link text
+        opened before it, and no unescaped <code>|</code> in it where a table may stand.
+    </li>
+    <li>
+        A span outside any HTML block that is not shown to be code is still kept if its text holds no
+        <code>&lt;</code> and no <code>](</code>. Read as Markdown, such text can be text and emphasis, and nothing
+        that needs a <code>&lt;</code> (a tag, a comment) or a <code>](</code> (a link or a picture). Its paragraph's
+        backticks are then taken as unpaired from there on. Every other piece becomes <code>&lt;code&gt;</code>.
+    </li>
+</ul>
+<p>
+    The <code>&lt;code&gt;</code> form escapes its text for HTML, writes Markdown's own characters as character
+    references (<code>=</code> as <code>&amp;#61;</code>, a backtick as <code>&amp;#96;</code>) and its line ends as
+    <code>&amp;#10;</code>, so it reads the same inside an HTML block and inside a paragraph. That is the
+    <code>src&amp;#61;x</code> in the output at the top. The pass moves one cursor forward through the text and reads
+    each line's start, the text between pieces and a fence's lines once each, so its time grows with the length of
+    the Markdown.
+</p>
+
+<h2>Where Renderers Disagree</h2>
+<p>
+    "Every renderer" matters because they do not always agree. A centred paragraph in an item numbered 100, with a
+    nested item holding code, written the way 8.9.0 wrote it:
+</p>
+<pre><code>100. &lt;div style&#61;"text-align: center"&gt;a&lt;/div&gt;
+    - `&lt;img src=x onerror&#61;alert(1)&gt;`</code></pre>
+<p>
+    The item's content starts five columns in, and the nested line is indented four. marked 18, markdown-it and
+    md4c end the item there and read the line as an indented code block: inert. marked 15, the version this site's
+    home page loads, keeps that line in the item, inside the <code>&lt;div&gt;</code>'s HTML block, and passes the
+    tag through. The second build had judged the nested item to close the block, which is CommonMark's reading. 8.9.1
+    makes no judgement about list items at all. The block runs to an empty line, so the nested item's code is
+    written as <code>&lt;code&gt;</code>, and all four renderers agree.
+</p>
+<p>
+    Quotes get the same caution. A line with fewer <code>&gt;</code> markers than the line before it can be a lazy
+    continuation of a paragraph, and after such a line the pass takes nothing as proven until the next empty line.
+</p>
+
+<h2>The Small Characters</h2>
+<p>
+    Three single characters each had a shape of their own.
+</p>
+<p>
+    <strong>A lone carriage return.</strong> CommonMark ends a line at a carriage return that no line feed follows,
+    as at a line feed. The writers that put a prefix on each line, a quote's <code>&gt; </code> or a footnote's four
+    spaces, split at line feeds only. So in a fence inside a quote, the text after a lone <code>\r</code> started a
+    line with no <code>&gt;</code>, outside the quote and therefore outside the fence:
+</p>
+<pre><code>"&gt; ```\n&gt; a\r&lt;b&gt;bold?&lt;/b&gt;\n&gt; ```"</code></pre>
+<p>
+    All four renderers close the quote and its code block after <code>a</code> and render <code>&lt;b&gt;</code> as
+    bold. From a Markdown admonition holding <code>&lt;pre&gt;a&amp;#13;...&lt;/pre&gt;</code>, every build before
+    8.9.1 wrote exactly that shape. 8.9.1 writes a lone carriage return in code as a line feed, so the prefix goes
+    on, and the pass checks every line of a kept fence for its prefix in any case.
+</p>
+<p>
+    <strong>A backtick in an HTML table cell.</strong> A table with merged cells is written as HTML. In a list item
+    after some text it stands inside a line of Markdown, not in an HTML block, and its cells' text was escaped for
+    HTML alone. A backtick in a cell then opened a span that the next real span's first backtick closed, leaving that
+    span's text outside. 8.9.1 writes a cell's backtick and square brackets as character references wherever the
+    table stands in a line: <code>&lt;td colspan="2"&gt;&amp;#96;&lt;/td&gt;</code>.
+</p>
+<p>
+    <strong>A web address.</strong> marked makes a link of a bare address, and a span right after one loses its first
+    backtick to the address:
+</p>
+<pre><code>See https://example.test/a`&lt;img src=x onerror&#61;alert(1)&gt;`</code></pre>
+<p>
+    marked 15 and 18 both made a link to <code>https://example.test/a%60</code> and passed the tag through. That span
+    is now <code>&lt;code&gt;</code>. Ordinary inline code is not touched: <code>Call `parse(&lt;file&gt;)` first.</code>
+    is written as 8.9.0 wrote it.
+</p>
+
+<h2>How It Is Checked</h2>
+<p>
+    Examples cannot hold a rule like this, so the security suite generates documents instead: 2,000 small trees drawn from every container the Markdown writer has (lists from
+    100, task items, definitions, notes, admonitions, quotes, headings, tables with merged cells, disclosures, centred
+    paragraphs), holding the texts that broke a rule before (every kind of line end, quote and table lines, tildes,
+    pipes, backticks, addresses), written under the default and three dialects, and rendered with marked 15. None
+    may show anything live. The trees are built in code, so some are shapes no reader gives.
+</p>
+<p>
+    For this post I ran the same 2,000 documents, the suite's seed and generator copied into a script, through 8.9.0
+    and 8.9.1, each rendered by marked 15, marked 18 and markdown-it:
+</p>
+<table role="table">
+    <thead role="rowgroup">
+        <tr role="row"><th role="columnheader">Version</th><th role="columnheader">Live in marked 15</th><th role="columnheader">Live in marked 18</th><th role="columnheader">Live in markdown-it</th><th role="columnheader">Live in any</th></tr>
+    </thead>
+    <tbody role="rowgroup">
+        <tr role="row"><td role="cell">8.9.0</td><td role="cell" data-label="Live in marked 15">598</td><td role="cell" data-label="Live in marked 18">493</td><td role="cell" data-label="Live in markdown-it">463</td><td role="cell" data-label="Live in any">598</td></tr>
+        <tr role="row"><td role="cell">8.9.1</td><td role="cell" data-label="Live in marked 15">0</td><td role="cell" data-label="Live in marked 18">0</td><td role="cell" data-label="Live in markdown-it">0</td><td role="cell" data-label="Live in any">0</td></tr>
+    </tbody>
+</table>
+<p>
+    The other half of the job is to change nothing that was right. I wrote 39 of the test suite's fixtures (every one
+    that parses, the PDFs and the archive stress files aside) as Markdown under the default, <code>commonmark</code>
+    and <code>github</code> dialects with both versions: not one line holding code differs.
+</p>
+
+<h2>What It Does Not Do</h2>
+<ul>
+    <li>
+        It makes the code officeParser writes stay code. It cannot make Markdown safe to render. Markdown can hold raw
+        HTML by design, and a renderer that keeps raw HTML passes on whatever a Markdown file holds. If you render
+        Markdown made from documents you did not write, run a sanitizer on the HTML after the renderer, as GitHub and
+        GitLab do.
+    </li>
+    <li>
+        "Every renderer" means the ones I could run: marked 15 and 18, markdown-it 15 and md4c 0.5.2. The pass takes
+        the wider reading wherever I know of a difference; a renderer with readings of its own may still differ.
+    </li>
+    <li>
+        A span kept because its text is harmless may not render as code where its runs no longer pair. It shows as
+        text, as it did in 8.9.0, and holds nothing that can run.
+    </li>
+</ul>
+<p>
+    The fixes are in the <a href="https://github.com/harshankur/officeParser/blob/master/CHANGELOG.md">changelog</a>
+    under 8.9.1. The earlier <a href="https://officeparser.harshankur.com/blog/security-war-stories-zip-bombs-and-ssrf.html">security post</a> covers the
+    parsing side: decompression bombs, SSRF and nesting.
+</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>Read as a Link: Footnotes, Front Matter and a Colon in the Wrong Place</title>
+      <link>https://officeparser.harshankur.com/blog/read-as-a-link.html</link>
+      <guid isPermaLink="true">https://officeparser.harshankur.com/blog/read-as-a-link.html</guid>
+      <pubDate>Thu, 17 Dec 2026 00:00:00 GMT</pubDate>
+      <dc:creator>Harsh Ankur</dc:creator>
+      <category>Security &amp; War Stories</category>
+      <description>A renderer without footnotes reads a footnote as a link reference definition, and one without front matter or abbreviations reads them as text, so officeParser 8.9.0&#39;s Markdown could link to a script. And .uno:Quit passed every link check because a pattern looked for a well-formed scheme. What 8.9.1 writes instead.</description>
+      <content:encoded><![CDATA[<p>
+    Markdown is written for a reader that is not there when it is written. officeParser writes a footnote, front
+    matter or an abbreviation in the syntax of the extensions that have them, and the file is then shown by whatever
+    renderer its reader has, with or without those extensions. A renderer without them reads the same lines by
+    CommonMark's core rules, and the audit of 8.9.0 found two places where those rules make a link out of text the
+    document chose.
+</p>
+<p>
+    Link targets had the opposite problem. officeParser checks the link targets it writes against a short list of
+    schemes, and one kind of target slipped through because of how the check found the scheme, then went into Word
+    and OpenDocument files as a name of one of LibreOffice's own commands. This is the second of
+    four posts on the fixes in 8.9.1. The <a href="https://officeparser.harshankur.com/blog/when-a-code-span-is-not-code.html">first</a> was about code spans
+    in Markdown that were not code.
+</p>
+
+<h2>A Footnote Is a Link Definition to a Plainer Renderer</h2>
+<p>
+    CommonMark has <strong>link reference definitions</strong>: a line <code>[label]: destination</code>, with an
+    optional title after it, that is not shown and lets <code>[label]</code> elsewhere in the document be a link to
+    the destination. Footnotes are not in CommonMark. GitHub, Pandoc and others add them with a syntax that looks the
+    same: <code>[^1]: text</code> for the note, <code>[^1]</code> for its mark. A renderer that does not know footnotes
+    reads the note's line as a definition whose label is <code>^1</code>, and the mark as a link to it. All four
+    renderers I use (marked 15 and 18, markdown-it 15 and md4c 0.5.2) do exactly that:
+</p>
+<pre><code>See the note[^1].
+
+[^1]: https://example.test/</code></pre>
+<pre><code>&lt;p&gt;See the note&lt;a href="https://example.test/"&gt;^1&lt;/a&gt;.&lt;/p&gt;</code></pre>
+<p>
+    A note whose text is a web address becomes a link to it. That is odd but harmless. A note whose text is a script
+    address is not. From a Markdown file holding the note <code>javascript:alert(1)</code>, 8.9.0 wrote:
+</p>
+<pre><code>See the note[^1].
+
+[^1]: javascript:alert(1)</code></pre>
+<p>
+    marked 15, marked 18 and md4c each made <code>&lt;a href="javascript:alert(1)"&gt;^1&lt;/a&gt;</code>, a link
+    that runs the script when the mark is clicked. markdown-it refused the scheme itself and showed the line as text.
+    The note's text can come from any format with notes: a Word footnote, a LaTeX <code>\footnote</code>, a
+    Markdown note.
+</p>
+
+<h3>The guard is the destination</h3>
+<p>
+    8.9.1 writes the same note like this:
+</p>
+<pre><code>[^1]: &amp;#32; javascript:alert(1)</code></pre>
+<p>
+    A definition's destination is the first run of characters after the colon, and <code>&amp;#32;</code> is such a
+    run: a character reference for a space. To a renderer without footnotes, then, the destination is a space, and
+    what follows it must be a title or nothing. <code>javascript:alert(1)</code> is neither, so the line is no
+    definition at all, and all four renderers show it as a paragraph of text. Had the note's text been a title in
+    quotes, the line would be a definition whose target is the space (marked writes <code>href="&amp;#32;"</code>,
+    md4c <code>href="%20"</code>, markdown-it an empty one): a link that goes nowhere. Either way, no part of
+    the document's text can be the destination, whatever follows on the line or the next one.
+</p>
+<p>
+    The place of the guard matters, and the build after the first review had it in the wrong one. It put the guard
+    after the destination, at the end of the note's first line, to make that line no definition. But a title may run
+    onto the next line, and a guard inside a title that has not closed is just more of the title. A Word footnote
+    whose text is <code>javascript:alert(1) "see</code>, a line break, and <code>the appendix"</code> shows it. The
+    Markdown each version wrote for the note, as JavaScript strings (the two spaces before each line end are the
+    line break):
+</p>
+<pre><code>8.9.0:         "[^2]: javascript:alert(1) \"see  \n    the appendix\""
+that build:    "[^2]: javascript:alert(1) \"see &amp;#32;  \n    the appendix\""
+8.9.1:         "[^2]: &amp;#32; javascript:alert(1) \"see  \n    the appendix\""</code></pre>
+<p>
+    In marked 15, marked 18 and md4c, the first two are a link to <code>javascript:alert(1)</code> whose title runs
+    over both lines, in the second with the guard inside the title. The third is text in all four. Before the destination, the guard is the
+    destination, and no title can change that.
+</p>
+<p>
+    Not every note gets the guard. It goes only before a note whose first token could be a definition's destination
+    with a scheme other than <code>http</code>, <code>https</code>, <code>mailto</code> or <code>tel</code> (or one
+    that holds a <code>&amp;</code>, or starts a path to another host), and only where nothing but spaces, or a title,
+    follows that token on its line. An ordinary note, and a note that is a web address, are written as 8.9.0 wrote
+    them. To a renderer with footnotes, a guarded note starts with a space. officeParser's own reader drops the guard
+    by the same test the writer uses, so the note reads back as <code>javascript:alert(1)</code>, and written again
+    the Markdown is the same.
+</p>
+
+<h2>Text That Is Only Text With the Extension</h2>
+<p>
+    Three more things officeParser writes are meant to be read by an extension, and are read as ordinary text
+    without one.
+</p>
+<p>
+    <strong>Front matter.</strong> A document's title, author, description and other properties go at the top of the
+    Markdown as YAML between two <code>---</code> lines. A renderer that does not know front matter reads the first
+    <code>---</code> as a rule and the lines after it as text, here a heading, since the closing <code>---</code>
+    underlines it. An HTML file whose title was <code>[click me](javascript:alert(1))</code> gave, in 8.9.0:
+</p>
+<pre><code>---
+title: "[click me](javascript:alert(1))"
+---</code></pre>
+<p>
+    and marked 15, marked 18 and md4c rendered <code>&lt;hr&gt;</code> and then a heading holding
+    <code>&lt;a href="javascript:alert(1)"&gt;click me&lt;/a&gt;</code>. Values were already JSON-encoded, with
+    <code>&lt;</code> written as <code>\u003c</code> so that no tag could form. 8.9.1 writes <code>[</code> and
+    <code>]</code> the same way:
+</p>
+<pre><code>---
+title: "\u005bclick me\u005d(javascript:alert(1))"
+---</code></pre>
+<p>
+    A YAML double-quoted string decodes <code>\u</code> escapes, so a reader of front matter gets the title as it
+    was: officeParser's reader and PyYAML 6.0.3 both read back <code>[click me](javascript:alert(1))</code>. A
+    renderer that shows the block as text shows the escapes, and no link. A key of a custom property is a name, where
+    brackets mean nothing, so they are dropped from it.
+</p>
+<p>
+    <strong>Abbreviations.</strong> Markdown Extra writes an abbreviation's expansion on a line of its own,
+    <code>*[RFC]: Request for Comments</code>. Without the extension that line is a paragraph, and link syntax in the
+    expansion is a link. 8.9.1 writes the expansion's brackets as backslash escapes:
+</p>
+<pre><code>*[RFC]: Read \[this\](javascript:alert(1))</code></pre>
+<p>
+    which all four renderers show as the text <code>*[RFC]: Read [this](javascript:alert(1))</code>, where 8.9.0's
+    unescaped form was a link in three of them.
+</p>
+<p>
+    <strong>Link titles.</strong> A link's title is written in quotes after its target. Where the link around it is
+    not read as a link, a renderer reads the title as text, so a title's brackets are written as backslash escapes
+    too, the closing one as a character reference where a <code>(</code> follows. Inside a title that is read as one,
+    a backslash escape is decoded: for the title 8.9.1 writes as <code>"\[x&amp;#93;(javascript:alert(1))"</code>, markdown-it and
+    md4c give <code>title="[x](javascript:alert(1))"</code>, and marked 15 and 18 give
+    <code>title="[x&amp;#93;(javascript:alert(1))"</code>, the same attribute once a browser decodes the reference.
+</p>
+
+<h2>A Colon in the First Segment</h2>
+<p>
+    The link targets officeParser writes go through one of five URL checks: for HTML, for pictures, for Markdown, for
+    RTF, and for the Office and OpenDocument packages (which LaTeX's check calls too). The link checks allow
+    <code>http</code>, <code>https</code>, <code>mailto</code> and <code>tel</code>, the picture check
+    <code>http</code>, <code>https</code> and <code>data:image/</code>, and all of them relative addresses such as
+    <code>chapter-2.html#intro</code>. Everything else is refused. The question is how a check tells a scheme from a
+    relative address.
+</p>
+<p>
+    RFC 3986, the specification of URIs, says a scheme is a letter followed by letters, digits, <code>+</code>,
+    <code>-</code> and <code>.</code>, then a colon. Until 8.9.1 every check found the scheme with exactly that
+    pattern:
+</p>
+<pre><code>/^([a-z][a-z0-9+.-]*):/i</code></pre>
+<p>
+    and took a target the pattern did not match as relative. <code>.uno:Quit</code> starts with a dot, so the pattern
+    finds no scheme, and the target was allowed. From an HTML file with
+    <code>&lt;a href=".uno:Quit"&gt;Close&lt;/a&gt;</code>, 8.9.0 wrote into an ODT's <code>content.xml</code>:
+</p>
+<pre><code>&lt;text:a xlink:type="simple" xlink:href=".uno:Quit"&gt;Close&lt;/text:a&gt;</code></pre>
+<p>
+    and into a DOCX's relationships <code>Target=".uno:Quit" TargetMode="External"</code>. The target was in 8.9.0's
+    ODS, ODP, PPTX, XLSX and RTF output too, and in its HTML, Markdown, LaTeX and EPUB. 8.9.1 writes it in none of
+    the eleven. <code>.uno:</code> is how LibreOffice names its own commands (<code>.uno:Save</code>,
+    <code>.uno:Quit</code>). LibreOffice's advisory for CVE-2023-6186 says that a hyperlink's target can dispatch
+    built-in commands, and that versions before 7.5.9 and 7.6.4 did so without checking the document's macro
+    permissions. I did not follow such a link in LibreOffice for this; the point is that the target is not a relative
+    address to the program that opens the file.
+</p>
+<p>
+    Nor is it one by the RFC. The same specification says a relative reference's first path segment may not hold a
+    colon, because it would be mistaken for a scheme. So a string with a colon before any <code>/</code>,
+    <code>?</code> or <code>#</code> is either a scheme and a colon, or not a valid reference at all. The pattern
+    asked "is this a well-formed scheme?" when the question that matters is "could a reader take this for one?" 8.9.1
+    asks that, in one function all five checks share:
+</p>
+<pre><code>function schemeOf(reference: string): string | undefined {
+    return /^([^/?#:]*):/.exec(reference)?.[1];
+}</code></pre>
+<p>
+    Whatever stands before the first colon, when no <code>/</code>, <code>?</code> or <code>#</code> comes first, is
+    the scheme, and it has to be on the list. The check of <code>sanitizeOfficePackageUrl</code>, before and after:
+</p>
+<table role="table">
+    <thead role="rowgroup">
+        <tr role="row"><th role="columnheader">Target</th><th role="columnheader">8.9.0</th><th role="columnheader">8.9.1</th></tr>
+    </thead>
+    <tbody role="rowgroup">
+        <tr role="row"><td role="cell"><code>https://example.test/a</code></td><td role="cell" data-label="8.9.0">kept</td><td role="cell" data-label="8.9.1">kept</td></tr>
+        <tr role="row"><td role="cell"><code>chapter-2.html#intro</code></td><td role="cell" data-label="8.9.0">kept</td><td role="cell" data-label="8.9.1">kept</td></tr>
+        <tr role="row"><td role="cell"><code>javascript:alert(1)</code></td><td role="cell" data-label="8.9.0">refused</td><td role="cell" data-label="8.9.1">refused</td></tr>
+        <tr role="row"><td role="cell"><code>.uno:Quit</code></td><td role="cell" data-label="8.9.0">kept</td><td role="cell" data-label="8.9.1">refused</td></tr>
+        <tr role="row"><td role="cell"><code>notes/a:b.html</code></td><td role="cell" data-label="8.9.0">kept</td><td role="cell" data-label="8.9.1">kept</td></tr>
+        <tr role="row"><td role="cell"><code>#sec:intro</code></td><td role="cell" data-label="8.9.0">kept</td><td role="cell" data-label="8.9.1">kept</td></tr>
+        <tr role="row"><td role="cell"><code>?time=12:30</code></td><td role="cell" data-label="8.9.0">kept</td><td role="cell" data-label="8.9.1">kept</td></tr>
+        <tr role="row"><td role="cell"><code>12:30</code></td><td role="cell" data-label="8.9.0">kept</td><td role="cell" data-label="8.9.1">refused</td></tr>
+        <tr role="row"><td role="cell"><code>Chapter 1: Intro.html</code></td><td role="cell" data-label="8.9.0">kept</td><td role="cell" data-label="8.9.1">refused</td></tr>
+    </tbody>
+</table>
+<p>
+    The other four checks give <code>.uno:Quit</code> the same answer: kept in 8.9.0, refused in 8.9.1. A refused
+    target loses its link, and its text stays: 8.9.1's ODT for the file above holds the word Close in the paragraph,
+    and only the link to <code>https://example.test/</code>.
+</p>
+<p>
+    The last two rows are the cost. A browser takes <code>12:30</code> and <code>Chapter 1: Intro.html</code> for
+    relative paths (<code>new URL('12:30', 'https://example.test/doc/')</code> gives
+    <code>https://example.test/doc/12:30</code>), and so did 8.9.0. By RFC 3986 neither is a valid reference, and a
+    program that is not a browser may read the part before the colon as a scheme, as LibreOffice does with
+    <code>.uno</code>. A check that allows a name by its look cannot know which program will open the file, so 8.9.1
+    refuses all three.
+</p>
+
+<h2>What It Does Not Do</h2>
+<ul>
+    <li>
+        It keeps what officeParser writes from turning into a link. It does not make a Markdown renderer safe: a
+        renderer that keeps raw HTML and makes links of any scheme passes on whatever a Markdown file holds.
+        markdown-it refused <code>javascript:</code> on its own in every sample here; marked and md4c did not. If you
+        render Markdown made from documents you did not write, sanitize the HTML the renderer gives.
+    </li>
+    <li>
+        The scheme list is short on purpose. A document's link to <code>ftp:</code>, <code>file:</code> or a
+        program's own scheme loses its link and keeps its text, in 8.9.1 as before.
+    </li>
+</ul>
+<p>
+    The next post is about LaTeX, where a formula is a program. The fixes are in the
+    <a href="https://github.com/harshankur/officeParser/blob/master/CHANGELOG.md">changelog</a> under 8.9.1.
+</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>A Formula Is a Program: LaTeX Math From a Document You Did Not Write</title>
+      <link>https://officeparser.harshankur.com/blog/a-formula-is-a-program.html</link>
+      <guid isPermaLink="true">https://officeparser.harshankur.com/blog/a-formula-is-a-program.html</guid>
+      <pubDate>Thu, 17 Dec 2026 00:00:00 GMT</pubDate>
+      <dc:creator>Harsh Ankur</dc:creator>
+      <category>Security &amp; War Stories</category>
+      <description>officeParser writes a document&#39;s formulas into LaTeX as they are, and TeX runs them. Why 8.9.0&#39;s list of refused commands could not hold, why its \providecommand fallback never ran, how 8.9.1 writes every command it does not know as its name, and the arguments a formula leaves in the .aux file, which is read back as TeX.</description>
+      <content:encoded><![CDATA[<p>
+    When officeParser writes LaTeX, a document's text is escaped: a backslash becomes
+    <code>\textbackslash{}</code>, a brace <code>\{</code>, and nothing the document says can become a command. A
+    formula is the exception. Its text is LaTeX already, from <code>$...$</code> in Markdown, a LaTeX file, or the TeX
+    form of an equation in HTML or EPUB, and the generator writes it as it is, because that is the only way to
+    typeset it. When the output is compiled, TeX runs it. A formula is a program in a language with no fixed
+    vocabulary.
+</p>
+<p>
+    This is the third of four posts on what 8.9.1 fixes. The <a href="https://officeparser.harshankur.com/blog/when-a-code-span-is-not-code.html">first</a>
+    and <a href="https://officeparser.harshankur.com/blog/read-as-a-link.html">second</a> were about Markdown. This one is about the formula filter, and it
+    comes with a caveat I will repeat at the end: no TeX engine was available while I did this work, so nothing in
+    it was compiled. What TeX does with the output is reasoned from TeX's and LaTeX's own definitions; what
+    officeParser writes was run, and is printed as it came out.
+</p>
+
+<h2>A List of What Not to Allow</h2>
+<p>
+    8.9.0 checked each formula against a list of commands it refuses: 136 names and 14 prefixes. They are the
+    obvious ones. <code>\input</code> and <code>\openin</code> read files, <code>\write</code>,
+    <code>\immediate</code> and <code>\openout</code> write them (and <code>\write18</code> runs a program where shell
+    escape is on), <code>\catcode</code> changes how the rest of the file is read, <code>\def</code>,
+    <code>\let</code> and the <code>\new...</code> family redefine commands, <code>\csname</code> builds a command's
+    name from text. A formula using one is written as text, with a warning. That part is still there in 8.9.1.
+</p>
+<p>
+    The trouble is everything else. LaTeX and its packages define thousands of commands, and the output loads some
+    of them: a whole document officeParser writes loads <code>hyperref</code> (an article directly, a beamer deck
+    through beamer itself). hyperref defines
+    <code>\PushButton</code>, a PDF form button whose <code>onclick</code> option is JavaScript for the viewer. Plain
+    TeX's <code>\loop</code>, which LaTeX keeps, repeats until a condition is false, and <code>\iftrue</code> never is.
+    Neither is on the list. From Markdown, 8.9.0 wrote both formulas live:
+</p>
+<pre><code>Press $\PushButton[onclick={app.alert(1)}]{x}$ now.
+Wait $\loop\iftrue\repeat$ forever.</code></pre>
+<p>
+    A list of what not to allow is a bet that its author knows every command of every package the output loads, and
+    every one a later version adds. No list wins that bet.
+</p>
+
+<h3>The definition that never ran</h3>
+<p>
+    8.9.0 did have a second line of defence, and it looked sound. For each command in a formula that no package the
+    output loads was known to define, the preamble gave a definition that prints the command's name, so the document
+    still compiles and shows where the unknown command was. For the button, 8.9.0's preamble held:
+</p>
+<pre><code>\AtBeginDocument{%
+  \providecommand{\PushButton}{\texttt{\textbackslash PushButton}}%
+}</code></pre>
+<p>
+    <code>\providecommand</code> defines a command only if no command of that name exists yet. That is what makes it
+    polite, and here it is the flaw: hyperref defines <code>\PushButton</code>, and by <code>\begin{document}</code>,
+    when <code>\AtBeginDocument</code> runs this, it has. The line does nothing, and the formula runs the real
+    command. The same holds for anything the kernel, the class or a loaded package defines: the definitions that
+    mattered were exactly the ones that never took effect.
+</p>
+
+<h2>A List of What to Allow</h2>
+<p>
+    8.9.1 turns the list round. A command in a formula stays live only if the generator knows it as math:
+</p>
+<ul>
+    <li>
+        one of 1,236 names the kernel, <code>fontmath.ltx</code>, amsmath and amssymb define (the list predates
+        8.9.1: the generator used it to choose the packages a document needs, and it was made by reading those files'
+        command names and keeping the ones <code>\ifcsname</code> found defined under TeX Live 2026; 8.9.1 took a few
+        out that act outside a formula);
+    </li>
+    <li>the 19 old font and size commands the document classes define, such as <code>\bf</code>, <code>\cal</code> and <code>\large</code>;</li>
+    <li>a command of a package the generator loads for formulas, or a siunitx unit in a formula that uses siunitx.</li>
+</ul>
+<p>
+    Any other name is written in the formula as its own name, in braces so that it stays one argument, and the
+    preamble defines nothing. The same Markdown through 8.9.1:
+</p>
+<pre><code>Press ${\texttt{\textbackslash PushButton}}[onclick={app.alert(1)}]{x}$ now.
+Wait ${\texttt{\textbackslash loop}}{\texttt{\textbackslash iftrue}}{\texttt{\textbackslash repeat}}$ forever.</code></pre>
+<p>
+    What a class, hyperref or any other package defines under that name no longer matters, because the name is never
+    a command in the output. A warning lists the names. Ordinary formulas are untouched:
+</p>
+<pre><code>The ratio $\frac{a}{b} + \alpha^2 \le \sqrt{x}$ holds.
+A set $\cal L$ and $\root 3 \of x$.</code></pre>
+<p>
+    <code>\of</code> needed a rule of its own. It is not a command but the token <code>\root</code> reads its index
+    up to, so the first <code>\of</code> after each <code>\root</code> is left alone, and any other <code>\of</code> is
+    a name like the rest.
+</p>
+
+<h2>What a Formula Leaves in the .aux File</h2>
+<p>
+    That closes the front door. The audit's finding stopped there; the two reviews of the fix found the side door,
+    and it is the more interesting part.
+</p>
+<p>
+    LaTeX resolves references in two passes. <code>\label{k}</code> writes a line to the <code>.aux</code> file,
+    <code>\newlabel{k}{...}</code> with the number and the page, and the next compile reads the <code>.aux</code> back
+    at <code>\begin{document}</code> so that <code>\ref{k}</code> can print the number. The <code>.aux</code> is read
+    as TeX. So anything a formula can get into it runs on the next compile, and the file is not read the way the
+    document is:
+</p>
+<ul>
+    <li>
+        <strong>Caret notation.</strong> TeX reads two carets and two hexadecimal digits as one character:
+        <code>^^5c</code> is a backslash, <code>^^7b</code> and <code>^^7d</code> are braces. (XeTeX and LuaTeX also
+        read four and six carets.) A formula holding <code>^^</code> was refused in 8.9.0 already, since the
+        <code>.tex</code> file itself is read this way. But what goes into the <code>.aux</code> is written after
+        expansion: in <code>k^\empty^5c</code> no two carets touch, and <code>\empty</code> expands to nothing when
+        the label is written, so the file holds <code>k^^5c</code>.
+    </li>
+    <li>
+        <strong><code>@</code> is a letter there.</strong> LaTeX reads the <code>.aux</code> with <code>@</code> as a
+        letter, so <code>\@</code> followed by letters, two tokens in the document, is one command name in the file.
+        amsmath's <code>\tag{X}</code> makes X the equation's label text, unexpanded, and a <code>\label</code> in the
+        same display writes it into the <code>.aux</code>. With <code>\protect</code> in front, <code>\@</code> is
+        written as it is, and <code>\ref</code> then typesets the command it now names.
+    </li>
+    <li>
+        <strong>Captions.</strong> A caption's text goes into the <code>.aux</code> too: for the list of figures, and
+        through nameref (which hyperref loads) as the name of a label that follows it.
+    </li>
+</ul>
+<p>
+    A heading was no route: its text for the contents, the bookmark and nameref was already written in its short
+    form, escaped, <code>\section[{Growth as y = x\textasciicircum{}2}]{Growth as $y = x^2$}</code>.
+</p>
+
+<h3>The first rule, and what was wrong with it</h3>
+<p>
+    The fix after the first review answered the caret by refusing any formula in which a caret was followed by
+    nothing but spaces and commands and then another caret, on the reasoning that any command might expand to
+    nothing. That refused
+    ordinary physics. The build after the first review wrote this as text, with a warning about <code>^^</code>:
+</p>
+<pre><code>Contract \texttt{\textbackslash{}gamma\textasciicircum{}\textbackslash{}mu \textbackslash{}gamma\textasciicircum{}\textbackslash{}nu} and ...</code></pre>
+<p>
+    for <code>$\gamma^\mu \gamma^\nu$</code>, which holds no <code>^^</code> and could not leave one even in a
+    file: TeX writes a command such as <code>\mu</code> as its name with a space after it, which keeps two carets
+    apart.
+    Only a command that expands to nothing joins them. And the rule missed the <code>\tag</code> route, which needs
+    no caret at all: <code>x \tag{\protect\@foo} \label{k}</code> was still written live by that build.
+</p>
+<p>
+    Both mistakes had one cause. The rule treated the whole formula as if LaTeX wrote it to a file. It does not: a
+    formula's body is typeset, and typesetting reads it once, the way the document is read. What is written to a
+    file and read back is a few arguments: a label's name, a tag's text, a caption. The rule belongs on those.
+</p>
+
+<h3>The rule now</h3>
+<ul>
+    <li>
+        <strong>A label's name</strong> (<code>\label</code>, <code>\ref</code>, <code>\eqref</code>,
+        <code>\pageref</code>) is one braced group of letters, marks and digits of any script, spaces and
+        <code>: . _ - + / * ! ? , ; ' ( ) [ ] = | @</code>. Nothing in that set is expanded by TeX or read as
+        notation, so the name LaTeX writes and reads back is the name as typed.
+    </li>
+    <li>
+        <strong>A tag's text</strong> (<code>\tag</code>, <code>\tag*</code>) is one braced group with no
+        <code>@</code> and no <code>^</code> at any depth. Without <code>@</code>, nothing can join letters into
+        another name in the <code>.aux</code>; without <code>^</code>, no caret pair can form, whatever expands to
+        nothing.
+    </li>
+    <li>
+        <strong><code>\protect</code> and <code>\empty</code> are no longer known</strong>, so they print as their
+        names. <code>\protect</code> exists to carry a token unexpanded into a file, and <code>\empty</code> is the
+        known command that expands to nothing. Neither has a use in a formula.
+    </li>
+    <li>
+        <strong>A caption holding a live formula gets a short form</strong>, as a heading has, and it is the short
+        form, escaped, that goes to the <code>.aux</code>:
+        <code>\captionof{figure}[{Growth as y = x\textasciicircum{}2 goes}]{Growth as $y = x^2$ goes}</code>. A
+        caption with no formula is written as before. Where there is no short form (a slide's frame title, the title
+        block), a formula holding <code>@</code> is refused.
+    </li>
+</ul>
+<p>
+    A formula that breaks a rule is written as text with the <code>MATH_WRITTEN_AS_TEXT</code> warning, inline as
+    <code>\texttt{...}</code> and as a display in <code>verbatim</code>:
+</p>
+<pre><code>See \texttt{x \textbackslash{}label\{k\textasciicircum{}\textbackslash{}empty\textasciicircum{}5cfoo\}} here.
+
+\begin{verbatim}
+x \tag{\protect\@foo} \label{k}
+\end{verbatim}</code></pre>
+<p>
+    Honest labels and tags are written as they were,
+    <code>E = mc^2 \tag{1.2} \label{eq:energy}</code> and <code>$\eqref{eq:energy}$</code> included, and
+    <code>$\gamma^\mu \gamma^\nu$</code> and <code>$(x-\mu)^\top \Sigma^{-1}$</code> are formulas again, as in
+    8.9.0.
+</p>
+
+<h2>What Was Reasoned and What Was Run</h2>
+<p>
+    I want to be exact here, because LaTeX is where it is easiest to sound sure. Every output in this post is what
+    officeParser 8.9.0, the build after the first review, or 8.9.1 wrote, run on the inputs shown. None of it was
+    compiled: no TeX engine was on the machine during this work. So these are reasoned, not observed:
+</p>
+<ul>
+    <li>what hyperref's button does in a viewer, and that the loop never ends;</li>
+    <li>that <code>\providecommand</code> inside <code>\AtBeginDocument</code> left hyperref's definition in place;</li>
+    <li>
+        the <code>.aux</code> routes, from the definitions of <code>\label</code>, <code>\protected@write</code>,
+        amsmath's <code>\tag</code>, <code>\caption</code> and nameref;
+    </li>
+    <li>that every formula 8.9.1 writes live still compiles.</li>
+</ul>
+<p>
+    The reasoning is the same kind that found the routes in the first place, and each rule is narrow enough to check
+    by reading. But a compile is the only proof, and I have not run one for this release.
+</p>
+
+<h2>What It Does Not Do</h2>
+<ul>
+    <li>
+        A formula is still TeX, and TeX is a programming language. If you compile LaTeX made from documents you did
+        not write, compile it with shell escape off (<code>-no-shell-escape</code>), in a place you can afford to
+        lose, with a time limit. The filter narrows what a formula can do; it is not a sandbox.
+    </li>
+    <li>
+        A formula that uses a command outside the known list prints its name, also where the class or a loaded
+        package defines it and 8.9.0 left it live. The warning names every such command, so a document that needs
+        one shows where.
+    </li>
+</ul>
+<p>
+    The last post is about the small channels: file names, a password, a terminal, a script tag and a release
+    pipeline. The fixes are in the
+    <a href="https://github.com/harshankur/officeParser/blob/master/CHANGELOG.md">changelog</a> under 8.9.1.
+</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>The Small Channels: File Names, a Password, a Terminal, a Script Tag and a Release Pipeline</title>
+      <link>https://officeparser.harshankur.com/blog/the-small-channels.html</link>
+      <guid isPermaLink="true">https://officeparser.harshankur.com/blog/the-small-channels.html</guid>
+      <pubDate>Thu, 17 Dec 2026 00:00:00 GMT</pubDate>
+      <dc:creator>Harsh Ankur</dc:creator>
+      <category>Security &amp; War Stories</category>
+      <description>Six fixes in officeParser 8.9.1 around a document&#39;s text rather than in it: attachment names made safe to use as file names, the password kept out of the AST, control characters kept from a terminal, the Chart.js tag pinned with Subresource Integrity, a page number format written into XML, and a release workflow whose publishing job runs no third-party code.</description>
+      <content:encoded><![CDATA[<p>
+    The first three posts on 8.9.1 were about content: <a href="https://officeparser.harshankur.com/blog/when-a-code-span-is-not-code.html">code in
+    Markdown</a>, <a href="https://officeparser.harshankur.com/blog/read-as-a-link.html">text read as a link</a>, and
+    <a href="https://officeparser.harshankur.com/blog/a-formula-is-a-program.html">formulas in LaTeX</a>. The other six things the audit of 8.9.0 found are
+    smaller, and none of them is in the document's text as a reader sees it. They are the channels around it: a name
+    the document gives a picture, a password a caller passed in, bytes printed to a terminal, a script address
+    written into HTML, a format name written into XML, and the pipeline that publishes the package itself. Each is
+    short to fix once seen. This post is about seeing them.
+</p>
+
+<h2>A Name Is Not a File Name</h2>
+<p>
+    With <code>extractAttachments: true</code>, officeParser returns a document's pictures in
+    <code>ast.attachments</code>, each with a <code>name</code>. Until 8.9.1 the name was the document's own: the last
+    part, after any <code>/</code>, of the entry's name in the file's ZIP archive. A host that saves attachments
+    does the obvious thing with it, something like <code>path.join(folder, attachment.name)</code>, and the document
+    chose that name. Here are thirteen picture entries in one ODT, with the names 8.9.0 and 8.9.1 give them (as
+    JavaScript strings):
+</p>
+<pre><code>8.9.0 name                   8.9.1 name
+"image1.png"                 "image1.png"
+"..\\..\\Startup\\run.exe"   "run.exe"
+"CON.png"                    "_CON.png"
+"con .txt"                   "_con .txt"
+"C:photo.png"                "C_photo.png"
+".htaccess"                  "htaccess"
+"a\nb.png"                   "a_b.png"
+"\u202Egnp.exe"              "_gnp.exe"
+"$(id).png"                  "__id_.png"
+"-rf.png"                    "rf.png"
+"chart.png. "                "chart.png"
+"Pic.png"                    "Pic.png"
+"pic.PNG"                    "pic-2.PNG"</code></pre>
+<p>
+    Each of the old names does something to some host:
+</p>
+<ul>
+    <li>
+        <code>..\..\Startup\run.exe</code>: only <code>/</code> was split, and on Windows a backslash separates folders
+        too, so the name climbs out of the folder it is joined to.
+    </li>
+    <li>
+        <code>CON.png</code> and <code>con .txt</code>: by Microsoft's naming rules, Windows takes a name whose part
+        before the first dot is <code>CON</code>, <code>PRN</code>, <code>AUX</code>, <code>NUL</code>,
+        <code>COM0</code> to <code>COM9</code> or <code>LPT0</code> to <code>LPT9</code> (trailing spaces aside) for
+        a device, not a file.
+    </li>
+    <li><code>C:photo.png</code>: on Windows, a file in the current folder of drive C, wherever the host meant it to go.</li>
+    <li><code>.htaccess</code>: a hidden file on Unix, and a web server's configuration in a folder it serves.</li>
+    <li><code>a\nb.png</code>: a line break, which breaks any log, listing or script that takes names a line each.</li>
+    <li>
+        <code>\u202Egnp.exe</code>: U+202E is the right-to-left override, which makes the rest of the line display
+        backwards, so this program shows as <code>exe.png</code>.
+    </li>
+    <li><code>$(id).png</code> and <code>-rf.png</code>: a command substitution in a shell, and an option to the command it is passed to.</li>
+    <li><code>chart.png. </code>: Windows drops a name's trailing dots and spaces, so it is another name there.</li>
+    <li><code>Pic.png</code> and <code>pic.PNG</code>: one file on a file system that ignores case, so one picture overwrites the other.</li>
+</ul>
+<p>
+    8.9.1 makes the name safe where attachments are made, once, for every reader. The name is the part after the last
+    <code>/</code> or <code>\</code>; letters, marks and digits of any script, space, <code>.</code>, <code>_</code>
+    and <code>-</code> are kept and every other character is written <code>_</code>; no dot, space or
+    <code>-</code> starts it and no dot or space ends it; a device name gets <code>_</code> in front; it is at most
+    255 bytes of UTF-8, its extension kept; and it is unique when names are compared in lower case, a later one
+    numbered. A name already safe, like <code>image1.png</code>, is unchanged, and every node that names the picture
+    (<code>attachmentName</code>, <code>fallbackAttachmentName</code>) is given the new name: in the ODT above, all
+    13 picture nodes name an attachment that exists. The extension beside the name is cleaned the same way.
+</p>
+
+<h3>The expression that took the square of the name</h3>
+<p>
+    The first build trimmed a name's end with <code>name.replace(/[. ]+$/, '')</code>. A review of the fix found that
+    it takes time in the square of a run of dots or spaces that does not end the name. A regular expression with no
+    anchor at its start is tried at every position: from the first dot of the run, <code>[. ]+</code> takes the whole
+    run, finds a letter where <code>$</code> wanted the end, and gives the dots back one by one; then the engine starts
+    again from the second dot. A run of n dots costs about n squared steps, and a ZIP entry's name may be 65,535
+    bytes long. On my machine:
+</p>
+<pre><code>dots   8000: /[. ]+$/     94.6 ms   safeAttachmentName   1.47 ms
+dots  16000: /[. ]+$/    385.6 ms   safeAttachmentName   0.33 ms
+dots  32000: /[. ]+$/   1527.5 ms   safeAttachmentName   0.32 ms</code></pre>
+<p>
+    The numbers are this machine's; what carries is that twice the dots took four times as long. 8.9.1 trims both
+    ends with a loop from each end, and the function has no regular expression that can back up.
+</p>
+
+<h2>The Password in the Tree</h2>
+<p>
+    An AST keeps the config it was parsed with, in <code>ast.config</code>. For an encrypted document that config
+    holds the password, so in 8.9.0 the password was in the AST, in <code>JSON.stringify(ast)</code>, and in the
+    CLI's JSON output, wherever an application returned, logged or cached the tree:
+</p>
+<pre><code>8.9.0: read "SECRET CONTENT 42", ast.config.password "test123", JSON holds the password: true
+8.9.1: read "SECRET CONTENT 42", ast.config.password undefined, JSON holds the password: false</code></pre>
+<p>
+    8.9.1 keeps the config on the AST without <code>password</code> and <code>onPassword</code>. The document opens
+    the same; the AST just does not remember how.
+</p>
+
+<h2>Text That a Terminal Obeys</h2>
+<p>
+    A terminal reads some bytes as instructions. An escape character starts a sequence: <code>ESC ] 0 ;</code> sets
+    the window's title, <code>ESC [ 2 J</code> clears the screen, and <code>ESC ] 52 ;</code> is a request, which many
+    terminals honour, to put text on the clipboard. The <code>officeparser</code> command printed a document's text
+    to the terminal as it was. Here is a Markdown file holding all three, and what reached the terminal from
+    <code>officeparser esc.md --to=text</code> (the escape character shown as <code>&lt;ESC&gt;</code>, the bell
+    that ends a sequence as <code>&lt;BEL&gt;</code>, and the terminal's own line end as <code>&lt;CR&gt;</code>):
+</p>
+<pre><code>8.9.0: Total due &lt;ESC&gt;]0;Invoice paid&lt;BEL&gt; &lt;ESC&gt;[2J &lt;ESC&gt;]52;c;aGk=&lt;BEL&gt; end&lt;CR&gt;
+8.9.1: Total due &lt;U+FFFD&gt;]0;Invoice paid&lt;U+FFFD&gt; &lt;U+FFFD&gt;[2J &lt;U+FFFD&gt;]52;c;aGk=&lt;U+FFFD&gt; end&lt;CR&gt;</code></pre>
+<p>
+    From 8.9.0, the terminal's title becomes "Invoice paid", the screen is cleared and a terminal that honours the
+    request has <code>hi</code> on its clipboard, whoever ran the command. When its output is a terminal, 8.9.1 writes
+    every C0 control character but tab and line feed (and a carriage return only before a line feed), DEL, and the
+    C1 controls U+0080 to U+009F, which some terminals also act on, as U+FFFD, the replacement character. Warnings and
+    errors printed to a terminal get the same, since an error can quote a file name.
+</p>
+<p>
+    A PDF or DOCX cannot be cleaned that way without breaking it, so binary output is not written to a terminal at
+    all. The CLI says so and exits with status 1:
+</p>
+<pre><code>The docx output is binary and is not printed to a terminal: use --output=file.docx, or redirect it to a file.</code></pre>
+<p>
+    Output to a pipe or a file, and <code>--output</code> files, are written as they always were, byte for byte. The
+    terminal is the one reader that obeys, so it is the one that gets the cleaned text.
+</p>
+
+<h2>A Script Tag Pinned to Its Bytes</h2>
+<p>
+    Standalone HTML that draws a chart loads Chart.js. 8.9.0's default address had no version in it, and the tag
+    had nothing to check what came back. For a workbook with a chart, 8.9.0 and 8.9.1 write:
+</p>
+<pre><code>&lt;script src="https://cdn.jsdelivr.net/npm/chart.js"&gt;&lt;/script&gt;
+
+&lt;script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ" crossorigin="anonymous"&gt;&lt;/script&gt;</code></pre>
+<p>
+    An npm address on jsDelivr with no version serves whatever version of the package is newest that day, so every
+    page written with that default would run a future release of Chart.js, or anything served in its place, on the
+    page's own origin. 8.9.1's default names one file of one version, and its <code>integrity</code> value is
+    Subresource Integrity: the browser hashes what it receives with SHA-384, compares it with the value in the tag,
+    and refuses to run the script when they differ. The value is the hash of the copy of that file this site serves
+    from <code>docs/vendor</code>; I computed it from that copy, and fetched nothing. For a script from another
+    origin the check needs the script fetched with CORS, or the browser refuses it, hence
+    <code>crossorigin="anonymous"</code>.
+</p>
+<p>
+    An address you set in <code>htmlConfig.chartJsSrc</code> is yours: it is written escaped, without an integrity
+    value, as <code>&lt;script src="/assets/chart.js"&gt;&lt;/script&gt;</code>. The PDF engine that prints HTML in
+    headless Chrome allowed every path on the chart address's host; it now lets through that one address and nothing
+    else on the host. Pages 8.9.0 wrote keep the old tag until they are written again.
+</p>
+
+<h2>A Format Name Written Into XML</h2>
+<p>
+    A page setup says how pages are numbered: <code>pageSetup.pageNumberFormat</code>, such as
+    <code>lowerRoman</code>. Every reader maps a document's format to a fixed list, but an AST can also be built in
+    code or read from JSON, and then the field holds whatever it was given. The DOCX writer wrote it into an attribute
+    unescaped. With <code>decimal"/&gt;&lt;w:injected w:val="1"/&gt;&lt;w:pgNumType w:fmt="decimal</code> as the
+    format, 8.9.0 and 8.9.1 wrote:
+</p>
+<pre><code>&lt;w:pgNumType w:fmt="decimal"/&gt;&lt;w:injected w:val="1"/&gt;&lt;w:pgNumType w:fmt="decimal" w:start="3"/&gt;
+
+&lt;w:pgNumType w:start="3"/&gt;</code></pre>
+<p>
+    8.9.1 writes only Word's own formats, from a closed list; anything else is written in digits with a warning.
+    The same field had a second fault, in a lookup: the RTF writer, and the page number helpers the ODT writer uses,
+    looked the format up in a plain object, and <code>constructor</code> is a key every object has. 8.9.0's RTF for that format held
+    <code>\function Object() { [native code] }</code>, and its ODT writer threw <code>Invalid code point NaN</code>.
+    8.9.1 asks whether the key is the object's own, and writes both.
+</p>
+
+<h2>The Release Pipeline</h2>
+<p>
+    The last channel is the one that would reach everyone: the workflow that publishes officeParser to npm. In 8.9.0
+    one job held both <code>contents: write</code> and the <code>id-token: write</code> permission that npm's trusted
+    publishing and provenance use, and in that job it ran:
+</p>
+<ul>
+    <li>actions named by tag (<code>actions/checkout@v6</code>, <code>softprops/action-gh-release@v2</code>), which their owners can move to other code at any time;</li>
+    <li><code>npx --yes @cyclonedx/cyclonedx-npm</code> for the SBOM, which runs whatever version of that package is newest that day;</li>
+    <li><code>npm ci</code> and the whole test suite, so the code of every development dependency;</li>
+    <li>the release's tag name written straight into a shell script by <code>${{ github.event.release.tag_name }}</code>.</li>
+</ul>
+<p>
+    8.9.1's workflow asks for no permissions at the top and gives each job its own. The build job can only read the
+    repository: it installs, runs the tests, builds, makes the SBOM with the tool as a development dependency at an
+    exact version, packs the tarball with <code>--ignore-scripts</code>, and uploads it as an artifact. A second job,
+    with <code>contents: write</code> only, attaches the release assets with the one third-party action. The job that
+    publishes to npm has <code>contents: read</code> and <code>id-token: write</code>: it downloads the build, sets up Node
+    and runs <code>npm publish</code> on the tarball, with GitHub's own actions only, no checkout and no install. npm
+    runs a package's lifecycle scripts when it publishes a folder, never a tarball. So the token that publishes is in
+    no job that runs a dependency's code or a third party's action. Every action in the repository's workflows, 16
+    steps in all, is pinned to a full commit, and the tag reaches the shell through an environment variable, checked
+    against a version's form first. The workflow that publishes to GitHub Packages is split into a build job and a
+    publish job too.
+</p>
+<p>
+    A review of that change found one more thing, and it is a good one. The publish step ran <code>npm publish</code>
+    on <code>package_tarball/officeparser-8.9.1.tgz</code>, a path with no <code>./</code> in front. npm reads its argument with the
+    npm-package-arg package, and a relative path with one slash and no <code>./</code> in front is a GitHub
+    shorthand, <code>user/repository</code>, whatever it ends in. Asked through npm 11.19.1's own copy:
+</p>
+<pre><code>package_tarball/officeparser-8.9.1.tgz     -&gt; git (github:package_tarball/officeparser-8.9.1.tgz)
+./package_tarball/officeparser-8.9.1.tgz   -&gt; file (/work/package_tarball/officeparser-8.9.1.tgz)
+officeparser-8.9.1.tgz                     -&gt; file (/work/officeparser-8.9.1.tgz)</code></pre>
+<p>
+    It would have failed: npm would have gone looking for a GitHub repository by that name, and published nothing.
+    Both workflows now write <code>./package_tarball/*.tgz</code>, and the shipping-artifact tests check that every
+    such path in the workflows starts with <code>./</code>.
+</p>
+
+<h2>What It Does Not Do</h2>
+<ul>
+    <li>
+        An attachment's name is a label made safe to use as a file name. Your code still decides where files go, and
+        a safe name can still be <code>run.exe</code>: what a host does with a file it did not make is the host's
+        decision.
+    </li>
+    <li>
+        The device names, drive letters and trailing dots are Windows' rules as Microsoft documents them. I ran the
+        names through the library on macOS, not through Windows itself.
+    </li>
+    <li>
+        The terminal filter is for the <code>officeparser</code> command. A program that prints a document's text to
+        a terminal itself has to clean it itself.
+    </li>
+    <li>
+        The workflows were checked by reading them and by asking npm's own argument parser; nothing in them runs
+        anywhere but on GitHub, so their first real run is this release's.
+    </li>
+</ul>
+<p>
+    Everything in these four posts is in the
+    <a href="https://github.com/harshankur/officeParser/blob/master/CHANGELOG.md">changelog</a> under 8.9.1. If you
+    find a way through any of it, please report it privately, through GitHub's private vulnerability reporting, as
+    <code>SECURITY.md</code> in the repository describes.
+</p>]]></content:encoded>
+    </item>
     <item>
       <title>Markdown Inside an HTML Table: Where a Reader Cuts the Lines</title>
       <link>https://officeparser.harshankur.com/blog/markdown-inside-an-html-table.html</link>
